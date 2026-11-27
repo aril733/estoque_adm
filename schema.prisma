@@ -1,0 +1,84 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum TipoMovimentacao {
+  ENTRADA
+  SAIDA
+}
+
+model Usuario {
+  id            Int            @id @default(autoincrement())
+  nome          String
+  email         String         @unique
+  senha         String
+  perfil        Perfil? // 1:1
+  movimentacoes Movimentacao[] // 1:N
+
+  @@map("usuarios")
+}
+
+// 1:1 com Usuario
+model Perfil {
+  id        Int     @id @default(autoincrement())
+  telefone  String?
+  cargo     String?
+  setor     String?
+  usuarioId Int     @unique
+  usuario   Usuario @relation(fields: [usuarioId], references: [id])
+
+  @@map("perfis")
+}
+
+// 1:N com Produto
+model Categoria {
+  id       Int       @id @default(autoincrement())
+  nome     String    @unique
+  produtos Produto[]
+
+  @@map("categorias")
+}
+
+// N:N com Produto (implícita)
+model Fornecedor {
+  id       Int       @id @default(autoincrement())
+  nome     String
+  cnpj     String    @unique
+  telefone String?
+  produtos Produto[]
+
+  @@map("fornecedores")
+}
+
+model Produto {
+  id            Int            @id @default(autoincrement())
+  nome          String
+  preco         Float
+  estoque       Int            @default(0)
+  categoriaId   Int
+  categoria     Categoria      @relation(fields: [categoriaId], references: [id])
+  fornecedores  Fornecedor[] // N:N
+  movimentacoes Movimentacao[]
+
+  @@map("produtos")
+}
+
+// Entradas e saídas de estoque (histórico)
+model Movimentacao {
+  id         Int              @id @default(autoincrement())
+  tipo       TipoMovimentacao
+  quantidade Int
+  data       DateTime         @default(now())
+  produtoId  Int
+  usuarioId  Int
+  produto    Produto          @relation(fields: [produtoId], references: [id])
+  usuario    Usuario          @relation(fields: [usuarioId], references: [id])
+
+  @@map("movimentacoes")
+}
