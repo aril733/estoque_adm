@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controle de Estoque</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<section id="login">
+  <div class="login-lado">
+    <h1>Saiba o que há na prateleira.</h1>
+    <p>Cadastre produtos, registre entradas e saídas e acompanhe o estoque em tempo real.</p>
+  </div>
+  <div class="login-form">
+    <form id="formLogin">
+      <h2 id="loginTitulo">Entrar</h2>
+      <p class="sub" id="loginSub">Use o e-mail e a senha da sua conta.</p>
+      <div id="campoNome" hidden>
+        <label for="ln">Nome</label>
+        <input id="ln" autocomplete="name">
+      </div>
+      <label for="le">E-mail</label>
+      <input id="le" type="email" autocomplete="email" required>
+      <label for="ls">Senha</label>
+      <input id="ls" type="password" minlength="6" autocomplete="current-password" required>
+      <p class="dica" id="dicaSenha" hidden>Mínimo de 6 caracteres.</p>
+      <button type="submit" class="btn principal" id="btnEntrar">Entrar</button>
+      <button type="button" class="btn texto" id="btnModo">Não tenho conta. Criar agora</button>
+    </form>
+  </div>
+</section>
+
+<div id="app">
+  <header class="topo">
+    <div class="topo-int">
+      <div class="marca">Estoque</div>
+      <nav id="nav" aria-label="Seções"></nav>
+      <span class="quem" id="quem"></span>
+      <button class="btn mini" id="sair">Sair</button>
+    </div>
+  </header>
+  <main id="main"></main>
+</div>
+
+<dialog id="dlg">
+  <form id="frm" method="dialog">
+    <h2 id="dlgTitulo"></h2>
+    <div id="campos"></div>
+    <div class="rodape-form">
+      <button type="button" class="btn" id="cancelar">Cancelar</button>
+      <button type="submit" class="btn principal">Salvar</button>
+    </div>
+  </form>
+</dialog>
+<div id="aviso" role="status"></div>
+
+<script>
+const API = 'http://localhost:3000'; 
+let token = localStorage.getItem('token') || '';
+const $ = (s) => document.querySelector(s);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const dinheiro = (n) => Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+function aviso(msg, tipo = 'erro') {
+  const el = $('#aviso');
+  el.textContent = msg; el.className = tipo; el.style.display = 'block';
+  clearTimeout(aviso.t); aviso.t = setTimeout(() => (el.style.display = 'none'), 4500);
+}
+
+async function api(metodo, rota, corpo) {
+  let r;
+  try {
+    r = await fetch(API + rota, {
+      method: metodo,
+      headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
+      body: corpo ? JSON.stringify(corpo) : undefined,
+    });
+  } catch {
+    throw new Error('Não foi possível acessar a API em ' + API + '. Confira se ela está rodando.');
+  }
+  const d = await r.json().catch(() => null);
+  if (r.status === 401 && token) { sair(); throw new Error('Sua sessão expirou. Entre novamente.'); }
+  if (!r.ok) throw new Error(Array.isArray(d?.message) ? d.message.join('; ') : d?.message || 'Erro ' + r.status);
+  return d;
+}
+
+
+const tagEstoque = (n) => (n <= 5 ? `<span class="tag baixo">${n} (baixo)</span>` : n);
+const E = {
+  produtos: { nome: 'Produtos', busca: true,
+    cols: [['Nome', (r) => esc(r.nome)], ['Preço', (r) => dinheiro(r.preco)], ['Estoque', (r) => tagEstoque(r.estoque)],
+           ['Categoria', (r) => esc(r.categoria?.nome)], ['Fornecedores', (r) => esc(r.fornecedores.map((f) => f.nome).join(', '))]],
+    campos: [{ k: 'nome', l: 'Nome' }, { k: 'preco', l: 'Preço (R$)', t: 'num' }, { k: 'estoque', l: 'Estoque inicial', t: 'int' },
+             { k: 'categoriaId', l: 'Categoria', t: 'sel', src: 'categorias' },
+             { k: 'fornecedorIds', l: 'Fornecedores', t: 'multi', src: 'fornecedores' }] },
+  categorias: { nome: 'Categorias',
+    cols: [['Nome', (r) => esc(r.nome)], ['Produtos', (r) => r._count?.produtos ?? 0]],
+    campos: [{ k: 'nome', l: 'Nome' }] },
+  fornecedores: { nome: 'Fornecedores',
+    cols: [['Nome', (r) => esc(r.nome)], ['CNPJ', (r) => esc(r.cnpj)], ['Telefone', (r) => esc(r.telefone)]],
+    campos: [{ k: 'nome', l: 'Nome' }, { k: 'cnpj', l: 'CNPJ (14 dígitos)' }, { k: 'telefone', l: 'Telefone', opc: 1 }] },
+  movimentacoes: { nome: 'Movimentações', soCria: true, botao: 'Registrar movimentação',
+    cols: [['Data', (r) => new Date(r.data).toLocaleString('pt-BR')],
+           ['Tipo', (r) => `<span class="tag ${r.tipo === 'ENTRADA' ? 'entrada' : 'saida'}">${r.tipo === 'ENTRADA' ? 'Entrada' : 'Saída'}</span>`],
+           ['Produto', (r) => esc(r.produto?.nome)], ['Quantidade', (r) => r.quantidade], ['Responsável', (r) => esc(r.usuario?.nome)]],
+    campos: [{ k: 'produtoId', l: 'Produto', t: 'sel', src: 'produtos' },
+             { k: 'tipo', l: 'Tipo', t: 'sel', fixo: [['ENTRADA', 'Entrada'], ['SAIDA', 'Saída']] },
+             { k: 'quantidade', l: 'Quantidade', t: 'int' }] },
+  usuarios: { nome: 'Usuários',
+    cols: [['Nome', (r) => esc(r.nome)], ['E-mail', (r) => esc(r.email)], ['Cargo', (r) => esc(r.perfil?.cargo)]],
+    campos: [{ k: 'nome', l: 'Nome' }, { k: 'email', l: 'E-mail', tipo: 'email' }, { k: 'senha', l: 'Senha', tipo: 'password', opcEdicao: 1 }] },
+  perfis: { nome: 'Perfis',
+    cols: [['Usuário', (r) => esc(r.usuario?.nome)], ['Telefone', (r) => esc(r.telefone)], ['Cargo', (r) => esc(r.cargo)], ['Setor', (r) => esc(r.setor)]],
+    campos: [{ k: 'usuarioId', l: 'Usuário', t: 'sel', src: 'usuarios', soCria: 1 },
+             { k: 'telefone', l: 'Telefone', opc: 1 }, { k: 'cargo', l: 'Cargo', opc: 1 }, { k: 'setor', l: 'Setor', opc: 1 }] },
+};
+const ABAS = ['painel', ...Object.keys(E)];
+let atual = 'painel', linhas = [], editando = null;
+
+/* ---------- Navegação ---------- */
+function montaNav() {
+  $('#nav').innerHTML = ABAS.map((a) => `<button data-a="${a}">${a === 'painel' ? 'Painel' : E[a].nome}</button>`).join('');
+}
+$('#nav').addEventListener('click', (e) => { if (e.target.dataset.a) ir(e.target.dataset.a); });
+$('#sair').onclick = () => sair();
+
+async function ir(aba, busca = '') {
+  atual = aba;
+  document.querySelectorAll('#nav button').forEach((b) => b.setAttribute('aria-current', b.dataset.a === aba));
+  try { aba === 'painel' ? await painel() : await lista(aba, busca); }
+  catch (err) { aviso(err.message); }
+}
+
+async function painel() {
+  const [d, baixo] = await Promise.all([api('GET', '/relatorios/dashboard'), api('GET', '/relatorios/estoque-baixo?limite=5')]);
+  const itens = [['Produtos', d.produtos], ['Categorias', d.categorias], ['Fornecedores', d.fornecedores],
+                 ['Usuários', d.usuarios], ['Movimentações', d.movimentacoes], ['Unidades em estoque', d.unidadesEmEstoque]];
+  $('#main').innerHTML = `
+    <div class="cabecalho"><h1>Painel</h1></div>
+    <div class="numeros">
+      ${itens.map(([l, v]) => `<div><strong>${v}</strong><span>${l}</span></div>`).join('')}
+      <div class="destaque"><strong>${dinheiro(d.valorTotalEstoque)}</strong><span>Valor total em estoque</span></div>
+    </div>
+    <h2 class="subtitulo">Produtos com estoque baixo</h2>
+    <div class="tabela">${baixo.length
+      ? `<table><thead><tr><th>Produto</th><th>Categoria</th><th>Estoque</th></tr></thead><tbody>${
+          baixo.map((p) => `<tr><td>${esc(p.nome)}</td><td>${esc(p.categoria?.nome)}</td><td>${tagEstoque(p.estoque)}</td></tr>`).join('')}</tbody></table>`
+      : '<div class="vazio">Nenhum produto com 5 unidades ou menos.</div>'}</div>`;
+}
+
+async function lista(nome, busca) {
+  const cfg = E[nome];
+  linhas = await api('GET', '/' + nome + (busca ? '?nome=' + encodeURIComponent(busca) : ''));
+  $('#main').innerHTML = `
+    <div class="cabecalho"><h1>${cfg.nome}</h1>
+      ${cfg.busca ? `<input id="busca" type="search" placeholder="Buscar por nome e apertar Enter" aria-label="Buscar por nome" value="${esc(busca)}">` : ''}
+      <button class="btn principal" id="novo">${cfg.botao || 'Adicionar'}</button>
+    </div>
+    <div class="tabela">${linhas.length
+      ? `<table><thead><tr>${cfg.cols.map((c) => `<th>${c[0]}</th>`).join('')}${cfg.soCria ? '' : '<th></th>'}</tr></thead><tbody>${
+          linhas.map((r, i) => `<tr>${cfg.cols.map((c) => `<td>${c[1](r)}</td>`).join('')}${cfg.soCria ? '' :
+            `<td class="acoes"><button class="btn mini" data-e="${i}">Editar</button><button class="btn mini perigo" data-x="${i}">Excluir</button></td>`}</tr>`).join('')}</tbody></table>`
+      : '<div class="vazio">Nada por aqui ainda. Use o botão no topo para cadastrar o primeiro.</div>'}</div>`;
+}
+
+$('#main').addEventListener('click', (e) => {
+  const b = e.target;
+  if (b.id === 'novo') form(null);
+  if (b.dataset.e) form(linhas[b.dataset.e]);
+  if (b.dataset.x) excluir(linhas[b.dataset.x]);
+});
+$('#main').addEventListener('keydown', (e) => {
+  if (e.target.id === 'busca' && e.key === 'Enter') ir(atual, e.target.value.trim());
+});
+
+/* ---------- Formulário de criar e editar ---------- */
+async function form(reg) {
+  editando = reg;
+  const cfg = E[atual];
+  $('#dlgTitulo').textContent = reg ? 'Editar registro' : cfg.botao || 'Novo registro';
+  let html = '';
+  try {
+    for (const f of cfg.campos) {
+      if (reg && f.soCria) continue;
+      const id = 'f_' + f.k;
+      html += `<label for="${id}">${f.l}${f.opc || (reg && f.opcEdicao) ? ' (opcional)' : ''}</label>`;
+      if (f.t === 'sel' || f.t === 'multi') {
+        const ops = f.fixo || (await api('GET', '/' + f.src)).map((o) => [o.id, o.nome]);
+        const marcados = f.t === 'multi' ? (reg?.fornecedores || []).map((x) => x.id) : [reg?.[f.k]];
+        html += `<select id="${id}" ${f.t === 'multi' ? 'multiple' : ''}>${f.t === 'sel' ? '<option value="">Selecione</option>' : ''}${
+          ops.map(([v, t]) => `<option value="${v}" ${marcados.includes(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+        if (f.t === 'multi') html += '<p class="dica">Segure Ctrl para marcar mais de um.</p>';
+      } else {
+        const tipo = f.tipo || (f.t ? 'number' : 'text');
+        const valor = f.tipo === 'password' ? '' : reg?.[f.k] ?? '';
+        html += `<input id="${id}" type="${tipo}" ${f.t === 'num' ? 'step="0.01" min="0"' : ''} ${f.t === 'int' ? 'min="0"' : ''} value="${esc(valor)}">`;
+      }
+    }
+  } catch (err) { return aviso(err.message); }
+  $('#campos').innerHTML = html;
+  $('#dlg').showModal();
+}
+$('#cancelar').onclick = () => $('#dlg').close();
+
+$('#frm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const corpo = {};
+  for (const f of E[atual].campos) {
+    if (editando && f.soCria) continue;
+    const el = $('#f_' + f.k);
+    if (f.t === 'multi') { corpo[f.k] = [...el.selectedOptions].map((o) => Number(o.value)); continue; }
+    if (el.value === '') continue;
+    corpo[f.k] = f.t === 'num' ? parseFloat(el.value)
+      : f.t === 'int' || (f.t === 'sel' && f.k.endsWith('Id')) ? parseInt(el.value, 10) : el.value;
+  }
+  try {
+    await api(editando ? 'PATCH' : 'POST', '/' + atual + (editando ? '/' + editando.id : ''), corpo);
+    $('#dlg').close(); aviso('Salvo com sucesso.', 'ok'); ir(atual);
+  } catch (err) { aviso(err.message); }
+});
+
+async function excluir(r) {
+  if (!confirm('Deseja excluir este registro?')) return;
+  try { await api('DELETE', '/' + atual + '/' + r.id); aviso('Registro excluído.', 'ok'); ir(atual); }
+  catch (err) { aviso(err.message); }
+}
+
+
+let cadastro = false;
+$('#btnModo').onclick = () => {
+  cadastro = !cadastro;
+  $('#campoNome').hidden = !cadastro;
+  $('#dicaSenha').hidden = !cadastro;
+  $('#loginTitulo').textContent = cadastro ? 'Criar conta' : 'Entrar';
+  $('#loginSub').textContent = cadastro ? 'Preencha os dados para começar.' : 'Use o e-mail e a senha da sua conta.';
+  $('#btnEntrar').textContent = cadastro ? 'Criar conta' : 'Entrar';
+  $('#btnModo').textContent = cadastro ? 'Já tenho conta. Entrar' : 'Não tenho conta. Criar agora';
+};
+$('#formLogin').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const email = $('#le').value, senha = $('#ls').value;
+  try {
+    if (cadastro) await api('POST', '/auth/register', { nome: $('#ln').value, email, senha });
+    token = (await api('POST', '/auth/login', { email, senha })).access_token;
+    localStorage.setItem('token', token);
+    await abrir();
+  } catch (err) { aviso(err.message); }
+});
+
+async function abrir() {
+  const eu = await api('GET', '/auth/me');
+  $('#quem').textContent = eu.nome;
+  $('#login').style.display = 'none';
+  $('#app').style.display = 'block';
+  montaNav(); ir('painel');
+}
+function sair() {
+  token = ''; localStorage.removeItem('token');
+  $('#app').style.display = 'none';
+  $('#login').style.display = 'grid';
+}
+if (token) abrir().catch(() => sair());
+</script>
+</body>
+</html>
